@@ -3,6 +3,14 @@
 import RecipeModal from '@/components/recipes/RecipeModal';
 import { getOrCreateAppUser } from '@/lib/appUser';
 import { useAppData } from '@/lib/DataProvider';
+import {
+    flattenIngredientsToRows,
+    groupIngredientRows,
+    replaceRecipeIngredients,
+    slugify,
+    uploadRecipeImage,
+    type EditableIngredientRow,
+} from '@/lib/recipeIngredients';
 import { createBrowserSupabase } from '@/lib/supabase';
 import type { Recipe, RecipeCollection } from '@/lib/types';
 import {
@@ -10,13 +18,16 @@ import {
     Check,
     Clock,
     FolderCog,
+    ImagePlus,
     Pencil,
     Plus,
     Search,
     Star,
+    Trash2,
     Users,
     UtensilsCrossed,
-    X
+    X,
+    AlertCircle
 } from 'lucide-react';
 import Image from 'next/image';
 import { useSearchParams } from 'next/navigation';
@@ -43,10 +54,12 @@ function RecipeCard({
   recipe,
   onOpen,
   onEdit,
+  onDelete,
 }: {
   recipe: Recipe;
   onOpen: () => void;
   onEdit: () => void;
+  onDelete: () => void;
 }) {
   return (
     <div className="w-full rounded-xl border border-[#E8E4DC] bg-white overflow-hidden shadow-[0_1px_4px_rgba(36,49,36,0.07)] hover:shadow-[0_4px_16px_rgba(36,49,36,0.12)] transition-all duration-200">
@@ -95,7 +108,7 @@ function RecipeCard({
           </div>
         </div>
       </button>
-      <div className="border-t border-[#F0EDE6] px-3 py-2">
+      <div className="flex items-center justify-between border-t border-[#F0EDE6] px-3 py-2">
         <button
           type="button"
           onClick={onEdit}
@@ -103,12 +116,29 @@ function RecipeCard({
         >
           <Pencil size={12} /> Edit recipe
         </button>
+        <button
+          type="button"
+          onClick={onDelete}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 hover:text-red-700"
+        >
+          <Trash2 size={12} /> Delete
+        </button>
       </div>
     </div>
   );
 }
 
-function ListRow({ recipe, onOpen, onEdit }: { recipe: Recipe; onOpen: () => void; onEdit: () => void }) {
+function ListRow({
+  recipe,
+  onOpen,
+  onEdit,
+  onDelete,
+}: {
+  recipe: Recipe;
+  onOpen: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
   return (
     <div className="rounded-xl border border-[#E8E4DC] bg-white overflow-hidden hover:shadow-md transition-shadow">
       <button type="button" onClick={onOpen} className="w-full text-left flex">
@@ -131,9 +161,12 @@ function ListRow({ recipe, onOpen, onEdit }: { recipe: Recipe; onOpen: () => voi
           </div>
         </div>
       </button>
-      <div className="border-t border-[#F0EDE6] px-3 py-2">
+      <div className="flex items-center justify-between border-t border-[#F0EDE6] px-3 py-2">
         <button type="button" onClick={onEdit} className="inline-flex items-center gap-1.5 text-xs font-medium text-[#314A2E] hover:text-[#243124]">
           <Pencil size={12} /> Edit recipe
+        </button>
+        <button type="button" onClick={onDelete} className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 hover:text-red-700">
+          <Trash2 size={12} /> Delete
         </button>
       </div>
     </div>
@@ -307,6 +340,10 @@ function RecipeEditModal({
     source: string;
     tags: string[];
     collectionIds: string[];
+    steps: string[];
+    ingredientRows: EditableIngredientRow[];
+    imageFile: File | null;
+    removeImage: boolean;
   }) => Promise<void>;
 }) {
   const [title, setTitle] = useState('');
@@ -315,6 +352,13 @@ function RecipeEditModal({
   const [source, setSource] = useState('');
   const [tags, setTags] = useState('');
   const [selectedCollections, setSelectedCollections] = useState<string[]>([]);
+  const [steps, setSteps] = useState<string[]>([]);
+  const [ingredientRows, setIngredientRows] = useState<EditableIngredientRow[]>([]);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [removeImage, setRemoveImage] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open || !recipe) return;
@@ -328,9 +372,36 @@ function RecipeEditModal({
         .filter((c) => hasRecipeInCollection(c, recipe.id))
         .map((c) => c.collection_id),
     );
+    setSteps(recipe.steps && recipe.steps.length > 0 ? recipe.steps : ['']);
+    setIngredientRows(
+      recipe.ingredients && recipe.ingredients.length > 0
+        ? flattenIngredientsToRows(recipe.ingredients)
+        : [{ amount: '', unit: '', ingredient: '', form: '', category: '' }],
+    );
+    setImagePreview(recipe.image ?? null);
+    setImageFile(null);
+    setRemoveImage(false);
+    setSaveError(null);
   }, [open, recipe, collections]);
 
   if (!open || !recipe) return null;
+
+  const updateStep = (index: number, value: string) => {
+    setSteps((prev) => prev.map((s, i) => (i === index ? value : s)));
+  };
+  const removeStep = (index: number) => {
+    setSteps((prev) => prev.filter((_, i) => i !== index));
+  };
+  const addStep = () => setSteps((prev) => [...prev, '']);
+
+  const updateIngredientRow = (index: number, patch: Partial<EditableIngredientRow>) => {
+    setIngredientRows((prev) => prev.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  };
+  const removeIngredientRow = (index: number) => {
+    setIngredientRows((prev) => prev.filter((_, i) => i !== index));
+  };
+  const addIngredientRow = () =>
+    setIngredientRows((prev) => [...prev, { amount: '', unit: '', ingredient: '', form: '', category: '' }]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={onClose}>
@@ -341,7 +412,53 @@ function RecipeEditModal({
           <button onClick={onClose} className="text-[#708C69] hover:text-[#243124]"><X size={18} /></button>
         </div>
 
+        {saveError && (
+          <div className="mb-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+            <AlertCircle size={16} className="mt-0.5 shrink-0" />
+            <span>{saveError}</span>
+          </div>
+        )}
+
         <div className="space-y-3">
+          {/* Image */}
+          <div>
+            <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-[#708C69]">Image</p>
+            {imagePreview ? (
+              <div className="relative mx-auto w-full max-w-xs overflow-hidden rounded-xl border border-[#E8E4DC] bg-[#F5F2EB] aspect-[4/3]">
+                <Image src={imagePreview} alt="Recipe" fill className="object-cover" unoptimized />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (imageFile) URL.revokeObjectURL(imagePreview);
+                    setImagePreview(null);
+                    setImageFile(null);
+                    setRemoveImage(true);
+                  }}
+                  className="absolute right-2 top-2 rounded-full bg-white/90 p-1 text-[#314A2E]"
+                  aria-label="Remove image"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            ) : (
+              <label className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-[#A9B388] bg-[#F7FAF5] px-4 py-6 text-sm font-medium text-[#314A2E] hover:bg-[#F1F7EC]">
+                <ImagePlus size={16} /> Upload image
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] ?? null;
+                    if (!file) return;
+                    setImageFile(file);
+                    setImagePreview(URL.createObjectURL(file));
+                    setRemoveImage(false);
+                  }}
+                />
+              </label>
+            )}
+          </div>
+
           <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" className="w-full rounded-lg border border-[#E8E4DC] px-3 py-2 text-sm outline-none focus:border-[#314A2E]" />
           <div className="grid grid-cols-2 gap-2">
             <input value={time} onChange={(e) => setTime(e.target.value)} placeholder="Time" className="rounded-lg border border-[#E8E4DC] px-3 py-2 text-sm outline-none focus:border-[#314A2E]" />
@@ -349,6 +466,56 @@ function RecipeEditModal({
           </div>
           <input value={source} onChange={(e) => setSource(e.target.value)} placeholder="Source URL" className="w-full rounded-lg border border-[#E8E4DC] px-3 py-2 text-sm outline-none focus:border-[#314A2E]" />
           <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="Tags (comma separated)" className="w-full rounded-lg border border-[#E8E4DC] px-3 py-2 text-sm outline-none focus:border-[#314A2E]" />
+
+          {/* Ingredients */}
+          <div>
+            <div className="mb-2 flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-wide text-[#708C69]">Ingredients</p>
+              <button onClick={addIngredientRow} className="inline-flex items-center gap-1 text-xs font-medium text-[#314A2E] hover:text-[#243124]">
+                <Plus size={12} /> Add ingredient
+              </button>
+            </div>
+            <div className="space-y-2 max-h-56 overflow-auto pr-1">
+              {ingredientRows.map((row, i) => (
+                <div key={i} className="grid grid-cols-[1fr_1fr_1.6fr_1fr_auto] gap-1.5 items-center">
+                  <input value={row.amount} onChange={(e) => updateIngredientRow(i, { amount: e.target.value })} placeholder="Amt" className="rounded-md border border-[#E8E4DC] px-2 py-1.5 text-xs outline-none focus:border-[#314A2E]" />
+                  <input value={row.unit} onChange={(e) => updateIngredientRow(i, { unit: e.target.value })} placeholder="Unit" className="rounded-md border border-[#E8E4DC] px-2 py-1.5 text-xs outline-none focus:border-[#314A2E]" />
+                  <input value={row.ingredient} onChange={(e) => updateIngredientRow(i, { ingredient: e.target.value })} placeholder="Ingredient" className="rounded-md border border-[#E8E4DC] px-2 py-1.5 text-xs outline-none focus:border-[#314A2E]" />
+                  <input value={row.form} onChange={(e) => updateIngredientRow(i, { form: e.target.value })} placeholder="Form" className="rounded-md border border-[#E8E4DC] px-2 py-1.5 text-xs outline-none focus:border-[#314A2E]" />
+                  <button onClick={() => removeIngredientRow(i)} aria-label="Remove ingredient" className="flex h-7 w-7 items-center justify-center rounded-md text-[#708C69] hover:bg-red-50 hover:text-red-500">
+                    <X size={13} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Steps */}
+          <div>
+            <div className="mb-2 flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-wide text-[#708C69]">Steps</p>
+              <button onClick={addStep} className="inline-flex items-center gap-1 text-xs font-medium text-[#314A2E] hover:text-[#243124]">
+                <Plus size={12} /> Add step
+              </button>
+            </div>
+            <div className="space-y-2 max-h-56 overflow-auto pr-1">
+              {steps.map((step, i) => (
+                <div key={i} className="flex items-start gap-1.5">
+                  <span className="mt-1.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#F5F2EB] text-[10px] font-bold text-[#708C69]">{i + 1}</span>
+                  <textarea
+                    value={step}
+                    onChange={(e) => updateStep(i, e.target.value)}
+                    rows={2}
+                    placeholder={`Step ${i + 1}`}
+                    className="w-full resize-none rounded-md border border-[#E8E4DC] px-2 py-1.5 text-xs outline-none focus:border-[#314A2E]"
+                  />
+                  <button onClick={() => removeStep(i)} aria-label="Remove step" className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#708C69] hover:bg-red-50 hover:text-red-500">
+                    <X size={13} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
 
           <div>
             <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-[#708C69]">Collections</p>
@@ -379,26 +546,40 @@ function RecipeEditModal({
 
           <button
             onClick={async () => {
-              await onSave({
-                recipeId: recipe.id,
-                title: title.trim(),
-                time: time.trim(),
-                servings,
-                source: source.trim(),
-                tags: tags.split(',').map((t) => t.trim()).filter(Boolean),
-                collectionIds: selectedCollections,
-              });
-              onClose();
+              setSaving(true);
+              setSaveError(null);
+              try {
+                await onSave({
+                  recipeId: recipe.id,
+                  title: title.trim(),
+                  time: time.trim(),
+                  servings,
+                  source: source.trim(),
+                  tags: tags.split(',').map((t) => t.trim()).filter(Boolean),
+                  collectionIds: selectedCollections,
+                  steps: steps.map((s) => s.trim()).filter(Boolean),
+                  ingredientRows,
+                  imageFile,
+                  removeImage,
+                });
+                onClose();
+              } catch (err: any) {
+                setSaveError(err?.message || 'Could not save the recipe. Please try again.');
+              } finally {
+                setSaving(false);
+              }
             }}
-            className="w-full rounded-lg bg-[#314A2E] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#243124]"
+            disabled={saving}
+            className="w-full rounded-lg bg-[#314A2E] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#243124] disabled:opacity-60"
           >
-            Save changes
+            {saving ? 'Saving...' : 'Save changes'}
           </button>
         </div>
       </div>
     </div>
   );
 }
+
 
 export default function RecipesClient() {
   return (
@@ -413,7 +594,7 @@ function RecipesClientContent() {
   const initialCollectionFromUrl = searchParams.get('collection') ?? 'all';
 
   const supabase = createBrowserSupabase();
-  const { recipes, setRecipes, collections, setCollections, refreshRecipes, refreshCollections, openAddRecipe: openAddRecipeModal } = useAppData();
+  const { recipes, setRecipes, collections, setCollections, setPlannedRecipes, refreshRecipes, refreshCollections, openAddRecipe: openAddRecipeModal } = useAppData();
 
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortMode>('recent');
@@ -542,6 +723,29 @@ function RecipesClientContent() {
     }
   };
 
+  const deleteRecipe = async (recipe: Recipe) => {
+    const confirmed = window.confirm(`Delete "${recipe.title}"? This cannot be undone.`);
+    if (!confirmed) return;
+
+    const recipeIdNum = Number(recipe.id);
+
+    // Remove dependents first (foreign key constraints), then the recipe itself.
+    await supabase.from('planned_recipes').delete().eq('recipe_id', recipeIdNum);
+    await supabase.from('recipe_ingredients').delete().eq('recipe_id', recipeIdNum);
+    const { error } = await supabase.from('recipes').delete().eq('recipe_id', recipeIdNum);
+
+    if (error) {
+      window.alert('Could not delete the recipe. Please try again.');
+      return;
+    }
+
+    setRecipes((prev) => prev.filter((r) => r.id !== recipe.id));
+    setCollections((prev) => prev.map((c) => ({ ...c, recipe_ids: (c.recipe_ids ?? []).filter((id) => id !== recipeIdNum) })));
+    setPlannedRecipes((prev) => prev.filter((p) => p.recipe_id !== recipe.id));
+    setSelectedRecipe((prev) => (prev?.id === recipe.id ? null : prev));
+    setEditingRecipe((prev) => (prev?.id === recipe.id ? null : prev));
+  };
+
   const saveRecipe = async (payload: {
     recipeId: string;
     title: string;
@@ -550,6 +754,10 @@ function RecipesClientContent() {
     source: string;
     tags: string[];
     collectionIds: string[];
+    steps: string[];
+    ingredientRows: EditableIngredientRow[];
+    imageFile: File | null;
+    removeImage: boolean;
   }) => {
     const recipeIdNum = Number(payload.recipeId);
 
@@ -561,26 +769,78 @@ function RecipesClientContent() {
         servings: payload.servings,
         source: payload.source || null,
         tags: payload.tags,
+        steps: payload.steps,
         updated_at: new Date().toISOString(),
       })
       .eq('recipe_id', recipeIdNum);
 
-    if (!error) {
-      setRecipes((prev) =>
-        prev.map((r) =>
-          r.id === payload.recipeId
-            ? {
-                ...r,
-                title: payload.title,
-                time: payload.time,
-                servings: payload.servings,
-                source: payload.source || undefined,
-                tags: payload.tags,
-              }
-            : r,
-        ),
-      );
+    if (error) {
+      throw new Error('Could not save the recipe details. Please try again.');
     }
+
+    let imageUrl: string | null | undefined;
+
+    if (payload.imageFile) {
+      const { data: authData } = await supabase.auth.getUser();
+      const email = authData.user?.email?.toLowerCase().trim();
+      const profile = email ? await getOrCreateAppUser(supabase, email) : null;
+
+      if (!profile) {
+        throw new Error('Could not verify your account to upload the image.');
+      }
+
+      const uploadData = await uploadRecipeImage(
+        supabase,
+        payload.imageFile,
+        slugify(payload.title) || `recipe-${recipeIdNum}`,
+        profile.appUserId,
+      );
+
+      if (!uploadData) {
+        throw new Error('Could not upload the recipe image.');
+      }
+
+      imageUrl = uploadData.publicUrl;
+      const { error: imageError } = await supabase
+        .from('recipes')
+        .update({ image_url: uploadData.publicUrl, image_path: uploadData.path, image_filename: uploadData.filename })
+        .eq('recipe_id', recipeIdNum);
+
+      if (imageError) {
+        throw new Error('The recipe was saved, but the image could not be updated.');
+      }
+    } else if (payload.removeImage) {
+      imageUrl = null;
+      const { error: imageError } = await supabase
+        .from('recipes')
+        .update({ image_url: null, image_path: null, image_filename: null })
+        .eq('recipe_id', recipeIdNum);
+
+      if (imageError) {
+        throw new Error('The recipe was saved, but the image could not be removed.');
+      }
+    }
+
+    const groupedIngredients = groupIngredientRows(payload.ingredientRows);
+    await replaceRecipeIngredients(supabase, recipeIdNum, groupedIngredients);
+
+    setRecipes((prev) =>
+      prev.map((r) =>
+        r.id === payload.recipeId
+          ? {
+              ...r,
+              title: payload.title,
+              time: payload.time,
+              servings: payload.servings,
+              source: payload.source || undefined,
+              tags: payload.tags,
+              steps: payload.steps,
+              ingredients: groupedIngredients,
+              image: imageUrl === null ? undefined : imageUrl ?? r.image,
+            }
+          : r,
+      ),
+    );
 
     for (const c of collections) {
       const has = (c.recipe_ids ?? []).includes(recipeIdNum);
@@ -691,13 +951,13 @@ function RecipesClientContent() {
                 {view === 'grid' ? (
                   <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
                     {section.recipes.map((r) => (
-                      <RecipeCard key={`${section.id}-${r.id}`} recipe={r} onOpen={() => setSelectedRecipe(r)} onEdit={() => setEditingRecipe(r)} />
+                      <RecipeCard key={`${section.id}-${r.id}`} recipe={r} onOpen={() => setSelectedRecipe(r)} onEdit={() => setEditingRecipe(r)} onDelete={() => deleteRecipe(r)} />
                     ))}
                   </div>
                 ) : (
                   <div className="flex flex-col gap-2">
                     {section.recipes.map((r) => (
-                      <ListRow key={`${section.id}-${r.id}`} recipe={r} onOpen={() => setSelectedRecipe(r)} onEdit={() => setEditingRecipe(r)} />
+                      <ListRow key={`${section.id}-${r.id}`} recipe={r} onOpen={() => setSelectedRecipe(r)} onEdit={() => setEditingRecipe(r)} onDelete={() => deleteRecipe(r)} />
                     ))}
                   </div>
                 )}
@@ -713,13 +973,13 @@ function RecipesClientContent() {
         ) : view === 'grid' ? (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
             {filteredRecipes.map((r) => (
-              <RecipeCard key={r.id} recipe={r} onOpen={() => setSelectedRecipe(r)} onEdit={() => setEditingRecipe(r)} />
+              <RecipeCard key={r.id} recipe={r} onOpen={() => setSelectedRecipe(r)} onEdit={() => setEditingRecipe(r)} onDelete={() => deleteRecipe(r)} />
             ))}
           </div>
         ) : (
           <div className="flex flex-col gap-2">
             {filteredRecipes.map((r) => (
-              <ListRow key={r.id} recipe={r} onOpen={() => setSelectedRecipe(r)} onEdit={() => setEditingRecipe(r)} />
+              <ListRow key={r.id} recipe={r} onOpen={() => setSelectedRecipe(r)} onEdit={() => setEditingRecipe(r)} onDelete={() => deleteRecipe(r)} />
             ))}
           </div>
         )}

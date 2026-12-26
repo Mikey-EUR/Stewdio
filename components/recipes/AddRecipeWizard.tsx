@@ -1,6 +1,7 @@
 'use client';
 
 import { getOrCreateAppUser } from '@/lib/appUser';
+import { flattenIngredientsForInsert, insertRecipeIngredient, slugify, uploadRecipeImage } from '@/lib/recipeIngredients';
 import { createBrowserSupabase } from '@/lib/supabase';
 import type { Ingredient, IngredientCategory, Recipe, RecipeCollection } from '@/lib/types';
 import { AlertCircle, Check, Copy, ImagePlus, Loader2, Sparkles, Upload, Wand2, X } from 'lucide-react';
@@ -17,52 +18,6 @@ interface AddRecipeWizardProps {
   onRecipeCreated: (recipe: Recipe) => void;
   onCollectionCreated: (collection: RecipeCollection) => void;
   onCollectionUpdated: (collectionId: string, recipeIds: number[]) => void;
-}
-
-function slugify(value: string): string {
-  return value
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 80);
-}
-
-function parseEquivalentMeasures(equivalentMeasures: string | null | undefined): {
-  cups: string | null;
-  g: string | null;
-  ml: string | null;
-  tbsp: string | null;
-  tsp: string | null;
-} {
-  const result = {
-    cups: null as string | null,
-    g: null as string | null,
-    ml: null as string | null,
-    tbsp: null as string | null,
-    tsp: null as string | null,
-  };
-
-  if (!equivalentMeasures) return result;
-
-  equivalentMeasures
-    .split('/')
-    .map((part) => part.trim())
-    .forEach((part) => {
-      if (!part || part === 'null') return;
-      const match = part.match(/^([\d.]+)\s*(.+)$/);
-      if (!match) return;
-
-      const [, value, unitRaw] = match;
-      const unit = unitRaw.toLowerCase();
-      if (unit.includes('cup')) result.cups = value;
-      else if (unit === 'g') result.g = value;
-      else if (unit === 'ml') result.ml = value;
-      else if (unit === 'tbsp') result.tbsp = value;
-      else if (unit === 'tsp') result.tsp = value;
-    });
-
-  return result;
 }
 
 function parseStructuredTextRecipe(text: string): any {
@@ -488,110 +443,6 @@ export default function AddRecipeWizard({
     return createdIds;
   };
 
-  const uploadRecipeImage = async (
-    imageFile: File,
-    recipeIdText: string,
-    appUserId: string,
-  ): Promise<{ publicUrl: string; path: string; filename: string } | null> => {
-    const safeBase = slugify(recipeIdText) || `recipe-${Date.now()}`;
-    const extension = imageFile.name.includes('.') ? imageFile.name.split('.').pop() : 'jpg';
-    const fileName = `${safeBase}_${appUserId}.${extension}`;
-
-    const { error: uploadError } = await supabase.storage
-      .from('recipe-images')
-      .upload(fileName, imageFile, {
-        contentType: imageFile.type || 'image/jpeg',
-        upsert: true,
-      });
-
-    if (uploadError) return null;
-
-    const { data } = supabase.storage.from('recipe-images').getPublicUrl(fileName);
-    return {
-      publicUrl: data.publicUrl,
-      path: `recipe-images/${fileName}`,
-      filename: fileName,
-    };
-  };
-
-  const flattenIngredientsForInsert = (ings: any[]): any[] => {
-    if (!Array.isArray(ings) || ings.length === 0) return [];
-
-    if (ings[0] && 'items' in ings[0] && Array.isArray(ings[0].items)) {
-      return (ings as Array<{ category: string; items: any[] }>).flatMap((group) =>
-        group.items.map((item) => ({ ...item, category: group.category })),
-      );
-    }
-
-    return ings;
-  };
-
-  const insertRecipeIngredient = async (recipeId: number, ingredientData: any) => {
-    const ingredientName = String(ingredientData.ingredient ?? '').trim();
-    if (!ingredientName) return;
-
-    let ingredientId: number | null = null;
-
-    const { data: existingIngredient } = await supabase
-      .from('ingredient_grocery_list_category')
-      .select('ingredient_id')
-      .eq('name', ingredientName)
-      .maybeSingle();
-
-    if (existingIngredient?.ingredient_id) {
-      ingredientId = existingIngredient.ingredient_id;
-    } else {
-      const { data: newIngredient, error: insertIngredientError } = await supabase
-        .from('ingredient_grocery_list_category')
-        .insert({
-          name: ingredientName,
-          category_grocery: ingredientData.groceryCategory || ingredientData.grocery_category || null,
-        })
-        .select('ingredient_id')
-        .single();
-
-      if (insertIngredientError || !newIngredient?.ingredient_id) {
-        throw new Error('Failed to create ingredient category row.');
-      }
-
-      ingredientId = newIngredient.ingredient_id;
-    }
-
-    const conversions = parseEquivalentMeasures(ingredientData.equivalentMeasures ?? null);
-    const amountRaw = ingredientData.amount;
-    const amountNum = typeof amountRaw === 'number' ? amountRaw : Number.parseFloat(String(amountRaw));
-
-    const nutrition = ingredientData.nutrition
-      ? {
-          calories: ingredientData.nutrition.calories || 0,
-          protein_g: ingredientData.nutrition.protein || ingredientData.nutrition.protein_g || 0,
-          fat_g: ingredientData.nutrition.fat || ingredientData.nutrition.fat_g || 0,
-          carbs_g: ingredientData.nutrition.carbs || ingredientData.nutrition.carbs_g || 0,
-        }
-      : null;
-
-    const { error: recipeIngredientError } = await supabase.from('recipe_ingredients').insert({
-      recipe_id: recipeId,
-      ingredient_id: ingredientId,
-      ingredient_name: ingredientName,
-      quantity: Number.isFinite(amountNum) ? amountNum : null,
-      unit_name: ingredientData.unit || null,
-      form: ingredientData.form && ingredientData.form !== 'null' ? ingredientData.form : null,
-      to_cups: conversions.cups,
-      to_g: conversions.g,
-      to_ml: conversions.ml,
-      to_tbsp: conversions.tbsp,
-      to_tsp: conversions.tsp,
-      nutrition_per_quantity: nutrition,
-      category_ingredient_in_recipe_screen: ingredientData.category || null,
-      Steps: Array.isArray(ingredientData.steps) ? ingredientData.steps : null,
-    });
-
-    if (recipeIngredientError) {
-      throw new Error('Failed to insert recipe ingredient row.');
-    }
-  };
-
   const upsertCollectionMembership = async (collectionId: string, recipeId: number) => {
     const { data, error } = await supabase
       .from('recipe_collections')
@@ -676,6 +527,7 @@ export default function AddRecipeWizard({
       let imageUrl: string | undefined;
       if (recipeImageFile) {
         const uploadData = await uploadRecipeImage(
+          supabase,
           recipeImageFile,
           parsedRecipeIdText || slugify(parsedRecipe.title || '') || `recipe-${insertedRecipe.recipe_id}`,
           userInfo.appUserId,
@@ -696,7 +548,7 @@ export default function AddRecipeWizard({
 
       const flatIngredients = flattenIngredientsForInsert(parsedRecipe.ingredients || []);
       for (const ingredientData of flatIngredients) {
-        await insertRecipeIngredient(insertedRecipe.recipe_id, ingredientData);
+        await insertRecipeIngredient(supabase, insertedRecipe.recipe_id, ingredientData);
       }
 
       const createdCollectionIds = await createPendingCollections(userInfo.appUserId);
