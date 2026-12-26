@@ -4,7 +4,8 @@ import { useAppData } from '@/lib/DataProvider';
 import type { Ingredient, IngredientCategory, Recipe } from '@/lib/types';
 import type { WeekKey, Weeks } from '@/lib/weeks';
 import { getWeeks, toLocalDateStr } from '@/lib/weeks';
-import { Check, ChevronDown, ChevronUp, X } from 'lucide-react';
+import UnitConversionModal, { type UnitConversionTarget } from '@/components/common/UnitConversionModal';
+import { ArrowLeftRight, Check, ChevronDown, ChevronUp, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -14,6 +15,8 @@ interface AggIngredient {
   amount: number;
   unit: string;
   ingredient: string;
+  /** Density-based unit equivalents, summed/scaled alongside amount across every contributing recipe entry for this ingredient+unit. */
+  translations?: Partial<Record<'g' | 'ml' | 'cups' | 'tbsp' | 'tsp', number>>;
 }
 
 interface RecipeUsageEntry {
@@ -41,6 +44,32 @@ function getAllIngredients(recipe: Recipe): Ingredient[] {
 
 function fmtAmount(n: number): string {
   return parseFloat(n.toFixed(2)).toString();
+}
+
+/** Scales a translations map by a ratio (e.g. servings scaling), keeping it linear like the amount it accompanies. */
+function scaleTranslations(
+  translations: Ingredient['translations'],
+  ratio: number,
+): Ingredient['translations'] {
+  if (!translations) return undefined;
+  return Object.fromEntries(
+    Object.entries(translations).map(([key, value]) => [key, (value as number) * ratio]),
+  ) as Ingredient['translations'];
+}
+
+/** Sums two translations maps unit-by-unit — used when multiple recipe entries contribute to the same aggregated ingredient+unit row. */
+function mergeTranslations(
+  a: Ingredient['translations'],
+  b: Ingredient['translations'],
+): Ingredient['translations'] {
+  if (!a && !b) return undefined;
+  const out: Record<string, number> = { ...a };
+  if (b) {
+    for (const [key, value] of Object.entries(b)) {
+      out[key] = (out[key] ?? 0) + (value as number);
+    }
+  }
+  return out as Ingredient['translations'];
 }
 
 function weekDateLabel(weeks: Weeks, wk: WeekKey) {
@@ -104,6 +133,7 @@ export default function GroceriesClient() {
   const [deselectedKeys, setDeselectedKeys] = useState<Set<string>>(new Set());
   const [expandedWeeks, setExpandedWeeks] = useState<Set<WeekKey>>(new Set(['current']));
   const [infoModal, setInfoModal] = useState<{ ingredient: string; usages: RecipeUsageEntry[] } | null>(null);
+  const [conversionTarget, setConversionTarget] = useState<UnitConversionTarget | null>(null);
 
   useEffect(() => {
     void refreshRecipes();
@@ -182,9 +212,15 @@ export default function GroceriesClient() {
       ings.forEach(ing => {
         const key = `${ing.ingredient}|${ing.unit}`;
         const base = typeof ing.amount === 'number' ? ing.amount : parseFloat(String(ing.amount)) || 0;
-        const scaled = baseServings && base ? (base * totalServings) / baseServings : base;
-        if (aggMap[key]) aggMap[key].amount += scaled;
-        else aggMap[key] = { key, amount: scaled, unit: ing.unit, ingredient: String(ing.ingredient) };
+        const ratio = baseServings && base ? totalServings / baseServings : 1;
+        const scaled = base * ratio;
+        const scaledTranslations = scaleTranslations(ing.translations, ratio);
+        if (aggMap[key]) {
+          aggMap[key].amount += scaled;
+          aggMap[key].translations = mergeTranslations(aggMap[key].translations, scaledTranslations);
+        } else {
+          aggMap[key] = { key, amount: scaled, unit: ing.unit, ingredient: String(ing.ingredient), translations: scaledTranslations };
+        }
       });
 
       prsForRecipe.forEach(pr => {
@@ -265,6 +301,13 @@ export default function GroceriesClient() {
           className="w-6 h-6 rounded-full bg-[#314A2E] text-white text-xs font-bold flex items-center justify-center flex-shrink-0 opacity-70 hover:opacity-100"
         >
           i
+        </button>
+        <button
+          onClick={e => { e.stopPropagation(); setConversionTarget({ ingredient: ing.ingredient, amount: fmtAmount(ing.amount), unit: ing.unit, translations: ing.translations }); }}
+          aria-label={`Convert units for ${ing.ingredient}`}
+          className="w-6 h-6 rounded-full bg-[#D97442] text-white flex items-center justify-center flex-shrink-0 opacity-70 hover:opacity-100"
+        >
+          <ArrowLeftRight size={12} />
         </button>
       </button>
     );
@@ -435,6 +478,10 @@ export default function GroceriesClient() {
           usages={infoModal.usages}
           onClose={() => setInfoModal(null)}
         />
+      )}
+
+      {conversionTarget && (
+        <UnitConversionModal target={conversionTarget} onClose={() => setConversionTarget(null)} />
       )}
     </main>
   );

@@ -6,7 +6,8 @@ import { createBrowserSupabase } from '@/lib/supabase';
 import type { Ingredient, IngredientCategory, Recipe } from '@/lib/types';
 import { convertToDisplayUnit, DISPLAY_UNIT_OPTIONS, type DisplayUnit } from '@/lib/unitConversions';
 import { getWeeks, toLocalDateStr, type WeekKey } from '@/lib/weeks';
-import { Clock, ExternalLink, FileDown, Flame, CalendarPlus, Minus, Plus, Scale, Star, Users, X } from 'lucide-react';
+import UnitConversionModal, { type UnitConversionTarget } from '@/components/common/UnitConversionModal';
+import { ArrowLeftRight, Clock, ExternalLink, FileDown, Flame, CalendarPlus, Minus, Plus, Scale, Star, Users, X } from 'lucide-react';
 import Image from 'next/image';
 import { useEffect, useMemo, useState } from 'react';
 
@@ -30,6 +31,28 @@ function flattenIngredients(ingredients: Ingredient[] | IngredientCategory[]): I
   return ingredients as Ingredient[];
 }
 
+/** Builds the unit-conversion popup's data for a (possibly servings-scaled) ingredient row, scaling its stored per-ingredient translations by the same ratio as the displayed amount. */
+function toConversionTarget(ing: Ingredient): UnitConversionTarget {
+  const base = typeof ing.amount === 'number' ? ing.amount : parseFloat(String(ing.amount));
+  const scaledRaw = ing.scaled ?? ing.amount;
+  const scaled = typeof scaledRaw === 'number' ? scaledRaw : parseFloat(String(scaledRaw));
+  const ratio = base && !Number.isNaN(base) && !Number.isNaN(scaled) ? scaled / base : 1;
+
+  const translations = ing.translations
+    ? (Object.fromEntries(
+        Object.entries(ing.translations).map(([key, value]) => [key, (value as number) * ratio]),
+      ) as Ingredient['translations'])
+    : undefined;
+
+  return {
+    ingredient: ing.ingredient,
+    form: ing.form,
+    amount: scaledRaw,
+    unit: ing.unit,
+    translations,
+  };
+}
+
 export default function RecipeModal({ recipe, onClose, onChanged, initialServings }: RecipeModalProps) {
   const supabase = createBrowserSupabase();
   const weeks = getWeeks();
@@ -45,6 +68,7 @@ export default function RecipeModal({ recipe, onClose, onChanged, initialServing
 
   const [checkedIngredients, setCheckedIngredients] = useState<Record<string, boolean>>({});
   const [checkedSteps, setCheckedSteps] = useState<Record<number, boolean>>({});
+  const [conversionTarget, setConversionTarget] = useState<UnitConversionTarget | null>(null);
 
   // Cook mode: defaults to the planned servings (if opened from a meal-plan entry) instead of the recipe's base servings.
   const [cookServings, setCookServings] = useState(Math.max(1, initialServings ?? recipe.servings ?? 1));
@@ -294,11 +318,11 @@ export default function RecipeModal({ recipe, onClose, onChanged, initialServing
                     (scaledIngredients as IngredientCategory[]).map((group) => (
                       <div key={group.category} className="mb-4">
                         <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-[#314A2E]">{group.category}</p>
-                        <ul className="space-y-1">{group.items.map((ing, i) => <IngredientRow key={i} ingredient={ing} />)}</ul>
+                        <ul className="space-y-1">{group.items.map((ing, i) => <IngredientRow key={i} ingredient={ing} onConvert={() => setConversionTarget(toConversionTarget(ing))} />)}</ul>
                       </div>
                     ))
                   ) : (
-                    <ul className="space-y-1">{(scaledIngredients as Ingredient[]).map((ing, i) => <IngredientRow key={i} ingredient={ing} />)}</ul>
+                    <ul className="space-y-1">{(scaledIngredients as Ingredient[]).map((ing, i) => <IngredientRow key={i} ingredient={ing} onConvert={() => setConversionTarget(toConversionTarget(ing))} />)}</ul>
                   )}
                 </section>
               )}
@@ -445,18 +469,30 @@ export default function RecipeModal({ recipe, onClose, onChanged, initialServing
           )}
         </div>
       </div>
+
+      {conversionTarget && (
+        <UnitConversionModal target={conversionTarget} onClose={() => setConversionTarget(null)} />
+      )}
     </div>
   );
 }
 
-function IngredientRow({ ingredient }: { ingredient: Ingredient }) {
+function IngredientRow({ ingredient, onConvert }: { ingredient: Ingredient; onConvert: () => void }) {
   const rawAmount = ingredient.scaled ?? ingredient.amount;
   const amount = rawAmount ? String(rawAmount) : '';
   const parts = [amount, ingredient.unit, ingredient.ingredient, ingredient.form].filter(Boolean).join(' ');
   return (
     <li className="flex items-start gap-2 text-sm text-[#243124]">
       <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#D97442]" />
-      {parts}
+      <span className="flex-1">{parts}</span>
+      <button
+        type="button"
+        onClick={onConvert}
+        aria-label={`Convert units for ${ingredient.ingredient}`}
+        className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[#A9B388] hover:bg-[#F0EDE6] hover:text-[#314A2E]"
+      >
+        <ArrowLeftRight size={12} />
+      </button>
     </li>
   );
 }

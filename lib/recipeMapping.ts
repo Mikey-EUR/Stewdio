@@ -2,7 +2,27 @@
 // client code (no server-only imports here), so the caching layer on the
 // client can build the exact same `Recipe` shape as the server does.
 
-import type { DBIngredient, DBRecipe, IngredientCategory, Recipe } from './types';
+import type { DBIngredient, DBRecipe, Ingredient, IngredientCategory, Recipe } from './types';
+
+/** Parses the DB's per-ingredient to_g/to_ml/to_cups/to_tbsp/to_tsp equivalent-measure columns into a translations map. */
+function parseTranslations(ing: DBIngredient): Ingredient['translations'] {
+  const entries: Array<[keyof NonNullable<Ingredient['translations']>, string | null | undefined]> = [
+    ['g', ing.to_g],
+    ['ml', ing.to_ml],
+    ['cups', ing.to_cups],
+    ['tbsp', ing.to_tbsp],
+    ['tsp', ing.to_tsp],
+  ];
+
+  const result: Partial<Record<'g' | 'ml' | 'cups' | 'tbsp' | 'tsp', number>> = {};
+  for (const [key, raw] of entries) {
+    if (raw == null || raw === '' || raw === 'null') continue;
+    const num = parseFloat(raw);
+    if (!Number.isNaN(num)) result[key] = num;
+  }
+
+  return Object.keys(result).length > 0 ? result : undefined;
+}
 
 export function mapDBRecipeToRecipe(
   row: DBRecipe,
@@ -28,6 +48,7 @@ export function mapDBRecipeToRecipe(
       form: ing.form ?? '',
       grocery_category:
         ing.ingredient_grocery_list_category?.category_grocery ?? 'General',
+      translations: parseTranslations(ing),
     });
   }
 

@@ -7,6 +7,8 @@ export interface Ingredient {
   form: string;
   grocery_category?: string;
   scaled?: string;         // computed, servings-scaled amount (cook screen)
+  /** Pre-computed, density-based equivalent amounts for this specific ingredient entry (e.g. "2 tbsp flour = 16g"), keyed by target unit. Not a universal ratio — varies per ingredient. */
+  translations?: Partial<Record<'g' | 'ml' | 'cups' | 'tbsp' | 'tsp', number>>;
 }
 
 export interface IngredientCategory {
@@ -60,6 +62,12 @@ export interface DBIngredient {
     name: string;
     category_grocery?: string;
   };
+  // Pre-computed, density-based equivalent amounts for this ingredient entry.
+  to_cups?: string | null;
+  to_g?: string | null;
+  to_ml?: string | null;
+  to_tbsp?: string | null;
+  to_tsp?: string | null;
 }
 
 export interface RecipeCollection {

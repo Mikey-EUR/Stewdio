@@ -17,6 +17,26 @@ const VOLUME_TO_ML: Record<string, number> = {
   cup: 236.588, cups: 236.588,
 };
 
+// Maps every weight/volume synonym to its canonical short unit — fixed,
+// ingredient-independent ratios (e.g. 1 lb is always 453.592 g).
+const WEIGHT_CANONICAL: Record<string, string> = {
+  g: 'g', gram: 'g', grams: 'g',
+  kg: 'kg', kilogram: 'kg', kilograms: 'kg',
+  oz: 'oz', ounce: 'oz', ounces: 'oz',
+  lb: 'lb', lbs: 'lb', pound: 'lb', pounds: 'lb',
+};
+
+const VOLUME_CANONICAL: Record<string, string> = {
+  ml: 'ml', milliliter: 'ml', milliliters: 'ml',
+  l: 'l', liter: 'l', liters: 'l',
+  tsp: 'tsp', teaspoon: 'tsp', teaspoons: 'tsp',
+  tbsp: 'tbsp', tablespoon: 'tbsp', tablespoons: 'tbsp',
+  cup: 'cup', cups: 'cup',
+};
+
+const WEIGHT_UNITS = ['g', 'kg', 'oz', 'lb'] as const;
+const VOLUME_UNITS = ['ml', 'l', 'tsp', 'tbsp', 'cup'] as const;
+
 export type DisplayUnit = 'original' | 'g' | 'oz' | 'cup' | 'tbsp';
 
 export const DISPLAY_UNIT_OPTIONS: { value: DisplayUnit; label: string }[] = [
@@ -62,3 +82,43 @@ export function convertToDisplayUnit(
     ? { amount: format(ml / VOLUME_TO_ML.cup), unit: 'cup' }
     : { amount: format(ml / VOLUME_TO_ML.tbsp), unit: 'tbsp' };
 }
+
+export interface UnitConversion {
+  unit: string;
+  amount: string;
+}
+
+/**
+ * Converts a weight/volume amount into every other standard unit in the same
+ * category (weight: g/kg/oz/lb, volume: ml/l/tsp/tbsp/cup) using fixed,
+ * ingredient-independent ratios — e.g. 1 lb is always 453.592 g, regardless
+ * of ingredient. Returns an empty list for non weight/volume units (e.g.
+ * "clove", "pinch") since there's no universal ratio for those.
+ */
+export function getStandardConversions(amount: string | number, unit: string | undefined): UnitConversion[] {
+  if (!unit) return [];
+  const num = typeof amount === 'number' ? amount : parseFloat(String(amount));
+  if (Number.isNaN(num)) return [];
+
+  const key = unit.trim().toLowerCase();
+  const format = (n: number) => (n % 1 === 0 ? String(n) : n.toFixed(2).replace(/\.00$/, ''));
+
+  const weightCanonical = WEIGHT_CANONICAL[key];
+  if (weightCanonical) {
+    const grams = num * WEIGHT_TO_GRAMS[key];
+    return WEIGHT_UNITS
+      .filter((u) => u !== weightCanonical)
+      .map((u) => ({ unit: u, amount: format(grams / WEIGHT_TO_GRAMS[u]) }));
+  }
+
+  const volumeCanonical = VOLUME_CANONICAL[key];
+  if (volumeCanonical) {
+    const ml = num * VOLUME_TO_ML[key];
+    return VOLUME_UNITS
+      .filter((u) => u !== volumeCanonical)
+      .map((u) => ({ unit: u, amount: format(ml / VOLUME_TO_ML[u]) }));
+  }
+
+  return [];
+}
+

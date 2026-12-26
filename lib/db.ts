@@ -137,7 +137,7 @@ export async function fetchRecipes(): Promise<Recipe[]> {
     .from('recipe_ingredients')
     .select(
       `recipe_ingredient_id, recipe_id, ingredient_name, unit_name, quantity, form,
-       category_ingredient_in_recipe_screen,
+       category_ingredient_in_recipe_screen, to_cups, to_g, to_ml, to_tbsp, to_tsp,
        ingredient_grocery_list_category ( name, category_grocery )`,
     )
     .in('recipe_id', recipeIds);
@@ -184,7 +184,7 @@ export async function fetchRecipeById(id: string): Promise<Recipe | null> {
     .from('recipe_ingredients')
     .select(
       `recipe_ingredient_id, recipe_id, ingredient_name, unit_name, quantity, form,
-       category_ingredient_in_recipe_screen,
+       category_ingredient_in_recipe_screen, to_cups, to_g, to_ml, to_tbsp, to_tsp,
        ingredient_grocery_list_category ( name, category_grocery )`,
     )
     .eq('recipe_id', Number(id));
